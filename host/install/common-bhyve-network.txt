@@ -1,0 +1,149 @@
+#!/bin/sh
+
+# Bhyve host network. Host values are project.inf context variables.
+# BHYVE_LANS, one lan per line, NAME:MODE:ADDRESS[:OPTION[:IFACE]]. MODE is bridge. NAME is the vm switch
+# name and the interface name too (lan, lan23). ADDRESS is a.b.c.d/nn.
+# OPTION is the interfaces added to the bridge, joined by + (wan.4043+ixl1). A member written NIC.VID
+# is a vlan and is created here. IFACE is an existing bridge that keeps its own name.
+# BHYVE_LAN_ALIASES, one per line, NAME:ARGS with + for spaces (carp), applied by rc at the next network start.
+# BHYVE_SWITCHES, one standard switch per line, NAME:PORT[+PORT]. A port written NIC.VID is created here.
+# It replaces the default wan switch. BHYVE_WAN_SWITCH=NO creates no default wan switch.
+# Without BHYVE_LANS and BHYVE_SWITCHES nothing is touched.
+
+[ -n "$BHYVE_LANS$BHYVE_SWITCHES" ] || exit 0
+
+if [ -n "$BHYVE_LANS" ] ; then
+	printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+		case "$lanName" in
+			''|[!a-z]*|*[!a-z0-9-]*|*-) echo "⛔ ERROR: bhyve-network: a lan name is lower case letters, digits and -, starting with a letter and not ending with -: '$lanName'" >&2 ; exit 1 ;;
+		esac
+		[ -n "$lanAddress" ] || { echo "⛔ ERROR: bhyve-network: $lanName: the address is not set" >&2 ; exit 1 ; }
+		[ bridge = "$lanMode" ] || { echo "⛔ ERROR: bhyve-network: $lanName: the mode must be bridge: '$lanMode'" >&2 ; exit 1 ; }
+		for lanMember in $(printf '%s' "$lanOption" | tr '+' ' ') ; do
+			printf '%s\n' "$lanMember" | egrep -q '^[A-Za-z][A-Za-z0-9]*(\.[0-9]+)?$' || { echo "⛔ ERROR: bhyve-network: $lanName: a bridge member is an interface name or NIC.VID: '$lanMember'" >&2 ; exit 1 ; }
+		done
+	done || exit 1
+fi
+
+if [ -n "$BHYVE_SWITCHES" ] ; then
+	printf '%s\n' "$BHYVE_SWITCHES" | while IFS=: read -r switchName switchPorts ; do
+		case "$switchName" in
+			''|[!a-z]*|*[!a-z0-9-]*|*-) echo "⛔ ERROR: bhyve-network: a switch name is lower case letters, digits and -, starting with a letter and not ending with -: '$switchName'" >&2 ; exit 1 ;;
+		esac
+		[ -n "$switchPorts" ] || { echo "⛔ ERROR: bhyve-network: $switchName: the ports are not set" >&2 ; exit 1 ; }
+		for switchPort in $(printf '%s' "$switchPorts" | tr '+' ' ') ; do
+			printf '%s\n' "$switchPort" | egrep -q '^[A-Za-z][A-Za-z0-9]*(\.[0-9]+)?$' || { echo "⛔ ERROR: bhyve-network: $switchName: a port is an interface name or NIC.VID: '$switchPort'" >&2 ; exit 1 ; }
+		done
+	done || exit 1
+fi
+
+[ -z "$( { printf '%s\n' "$BHYVE_LANS" | cut -d: -f1 ; printf '%s\n' "$BHYVE_SWITCHES" | cut -d: -f1 ; } | egrep -v '^$' | sort | uniq -d )" ] || { echo "⛔ ERROR: bhyve-network: a lan or switch name is used twice" >&2 ; exit 1 ; }
+
+# a lan without an interface is the clone bridgeN, N from the digits of its name
+bridgeClash="$( printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+	lanDigits="$(printf '%s' "$lanName" | tr -cd '0-9')"
+	echo "${lanIface:-bridge${lanDigits:-0}}"
+done | egrep -v '^$' | sort | uniq -d )"
+[ -z "$bridgeClash" ] || { echo "⛔ ERROR: bhyve-network: two lans use the bridge $bridgeClash, put a number in the lan name or give it an interface" >&2 ; exit 1 ; }
+
+if [ -n "$BHYVE_LAN_ALIASES" ] ; then
+	printf '%s\n' "$BHYVE_LAN_ALIASES" | while IFS=: read -r aliasLan aliasArgs ; do
+		[ -n "$(printf '%s\n' "$BHYVE_LANS" | awk -F: -v lanName="$aliasLan" '$1 == lanName')" ] || { echo "⛔ ERROR: bhyve-network: $aliasLan: an alias needs a lan of that name" >&2 ; exit 1 ; }
+	done || exit 1
+fi
+
+# vlans written NIC.VID, as bridge members or switch ports, each created once
+vlanList="$( { printf '%s\n' "$BHYVE_LANS" | awk -F: '{ print $4 }' ; printf '%s\n' "$BHYVE_SWITCHES" | cut -d: -f2 ; } | tr '+' '\n' | egrep '^[A-Za-z][A-Za-z0-9]*\.[0-9]+$' | sort -u )"
+
+for vlanName in $vlanList ; do
+	[ "${vlanName##*.}" -ge 1 ] && [ "${vlanName##*.}" -le 4094 ] || { echo "⛔ ERROR: bhyve-network: the vlan id is 1 to 4094: '$vlanName'" >&2 ; exit 1 ; }
+done
+
+for vlanName in $vlanList ; do
+	sysrc "vlans_${vlanName%.*}+=${vlanName##*.}"
+	sysrc "ifconfig_${vlanName%.*}_${vlanName##*.}=up"
+	ifconfig "$vlanName" create up || true
+done
+
+# leftover of the epair variant, where epair0a carried the vlan under a standard lan switch
+if sysrc -n cloned_interfaces 2>/dev/null | egrep -qw 'epair0' ; then
+	vm switch remove wan epair0b </dev/null || true
+	ifconfig epair0a destroy || true
+	sysrc cloned_interfaces-="epair0"
+	sysrc -x vlans_epair0a ifconfig_epair0a ifconfig_epair0b || true
+	for epairVariable in $(sysrc -a | sed -n 's/^\(ifconfig_epair0a_[0-9]*\):.*/\1/p') ; do
+		sysrc -x "$epairVariable" || true
+	done
+fi
+
+# a lan switch of the standard kind is the old one, its name and address are taken over by the bridge
+if [ -n "$BHYVE_LANS" ] ; then
+	printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+		if [ -n "$(vm switch list | egrep "^$lanName\\W+standard\\W")" ] ; then
+			vm switch destroy "$lanName" </dev/null
+		fi
+	done || exit 1
+
+	printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+		bridgeConfig="inet $lanAddress${lanOption:+ addm $(printf '%s' "$lanOption" | sed 's/+/ addm /g')}"
+		if [ -n "$lanIface" ] ; then
+			sysrc cloned_interfaces+="$lanIface"
+			sysrc "ifconfig_$lanIface=$bridgeConfig"
+			# bridgeConfig is split into arguments on purpose
+			ifconfig "$lanIface" create $bridgeConfig up || true
+		else
+			bridgeNumber="$(printf '%s' "$lanName" | tr -cd '0-9')"
+			bridgeClone="bridge${bridgeNumber:-0}"
+			sysrc cloned_interfaces+="$bridgeClone"
+			sysrc "ifconfig_${bridgeClone}_name=$lanName"
+			sysrc "ifconfig_$(printf '%s' "$lanName" | tr '-' '_')=$bridgeConfig"
+			# destroying a renamed bridge leaves its unit unusable until reboot, so a free unit is the way out
+			if ! ifconfig "$lanName" > /dev/null 2>&1 ; then
+				bridgeCreated="$bridgeClone"
+				ifconfig "$bridgeClone" > /dev/null 2>&1 || ifconfig "$bridgeClone" create > /dev/null 2>&1 || bridgeCreated="$(ifconfig bridge create)"
+				ifconfig "$bridgeCreated" name "$lanName"
+			fi
+			ifconfig "$lanName" $bridgeConfig up || true
+		fi
+	done || exit 1
+fi
+
+if [ -n "$BHYVE_LAN_ALIASES" ] ; then
+	printf '%s\n' "$BHYVE_LAN_ALIASES" | awk -F: '{ aliasLan = $1 ; sub(/^[^:]*:/, "") ; aliasCount[aliasLan]++ ; print aliasLan, aliasCount[aliasLan] - 1, $0 ; }' \
+	| while read -r aliasLan aliasIndex aliasArgs ; do
+		aliasIface="$(printf '%s\n' "$BHYVE_LANS" | awk -F: -v lanName="$aliasLan" '$1 == lanName { print ($5 == "" ? $1 : $5) ; }')"
+		sysrc "ifconfig_$(printf '%s' "$aliasIface" | tr '-' '_')_alias$aliasIndex=$(printf '%s' "$aliasArgs" | tr '+' ' ')"
+	done || exit 1
+fi
+
+if [ -n "$BHYVE_SWITCHES" ] ; then
+	printf '%s\n' "$BHYVE_SWITCHES" | while IFS=: read -r switchName switchPorts ; do
+		if [ -z "$(vm switch list | egrep "^$switchName\\W+standard\\W+vm-$switchName\\W")" ] ; then
+			vm switch create "$switchName" </dev/null
+			for switchPort in $(printf '%s' "$switchPorts" | tr '+' ' ') ; do
+				vm switch add "$switchName" "$switchPort" </dev/null
+			done
+		fi
+	done || exit 1
+elif [ NO != "${BHYVE_WAN_SWITCH:-YES}" ] && [ -z "$(vm switch list | egrep '^wan\W+standard\W+vm-wan')" ] ; then
+	vm switch create -i wan wan
+fi
+
+if [ -n "$BHYVE_LANS" ] ; then
+	printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+		bridgeInterface="${lanIface:-$lanName}"
+		if [ -z "$(vm switch list | egrep "^$lanName\\W+manual\\W+$bridgeInterface\\W")" ] ; then
+			ifconfig "$bridgeInterface" up
+			vm switch create -t manual -b "$bridgeInterface" "$lanName" </dev/null
+		fi
+	done || exit 1
+
+	# a running guest keeps its tap when its bridge is replaced, and the tap is told by its description vmnet/GUEST/N/LAN
+	printf '%s\n' "$BHYVE_LANS" | while IFS=: read -r lanName lanMode lanAddress lanOption lanIface ; do
+		bridgeInterface="${lanIface:-$lanName}"
+		for tapName in $(ifconfig -l | tr ' ' '\n' | egrep '^tap[0-9]') ; do
+			ifconfig "$tapName" | egrep -q "description: vmnet/[^ ]*/[0-9]+/$lanName\$" || continue
+			ifconfig "$bridgeInterface" | egrep -q "member: $tapName " || ifconfig "$bridgeInterface" addm "$tapName" || true
+		done
+	done || exit 1
+fi

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+which myx.common > /dev/null || (echo "ERROR: install myx.common first!" >&2 ; exit 1)
+
+myx.common setup/bhyve
+myx.common setup/ipfw-open
+myx.common tune/networkSpeed
+
+myx.common setup/client # for 'root'
+myx.common setup/server
+
+sysrc rcshutdown_timeout="600"
+
+pkg install -y smartmontools
+
