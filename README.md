@@ -11,13 +11,13 @@ Maintainer notes: `MAGIC.md`. How the packages compose: `../MAGIC.md`.
 
 ## What it installs and configures
 
-Two steps. The first, `host/install/common-bhyve-setup.txt`:
+Two steps. The first, `host/install/common-bhyve.2.setup.txt`:
 
 - `myx.common setup/bhyve`, `setup/ipfw-open`, `tune/networkSpeed`, `setup/client` (for `root`) and `setup/server`.
 - `sysrc rcshutdown_timeout="600"`.
 - Package `smartmontools`, with `pkg install`.
 
-The second, `host/install/common-bhyve-network.txt`, creates the host's vlans, lans and vm switches, and the `wan` switch. It is idempotent and does nothing unless `BHYVE_LANS` or `BHYVE_SWITCHES` is set.
+The second, `host/install/common-bhyve.1.network.txt`, creates the host's vlans, lans and vm switches, and the `wan` switch. It is idempotent and does nothing unless `BHYVE_LANS` or `BHYVE_SWITCHES` is set.
 
 ## Inputs
 

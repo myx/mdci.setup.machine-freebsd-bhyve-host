@@ -51,3 +51,10 @@ Maintainer notes. Users read `README.md`. How the packages compose: `../MAGIC.md
 - `common-bhyve-setup.txt` opens with `which myx.common > /dev/null || (echo "ERROR: install myx.common first!" >&2 ; exit 1)`, the same line `setup.machine-ubuntu` uses.
 - The subshell's `exit 1` is the last command of the AND-OR list, so it stops the fragment under the generator's `set -e`.
 - It does not protect the floor: `setup.machine-freebsd`'s own steps call `myx.common` with no check (see `../setup.machine-freebsd/MAGIC.md`).
+
+## Renamed install fragments
+
+Older entries here name fragments as they were then called.
+
+- `common-bhyve-setup.txt` is now `common-bhyve.2.setup.txt`.
+- `common-bhyve-network.txt` is now `common-bhyve.1.network.txt`.

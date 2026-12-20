@@ -1,9 +1,9 @@
 Name: setup.machine-freebsd-bhyve-host
 Requires: \
-	standard/setup.machine-freebsd \
 	standard/setup.feature-myx.common \
+	standard/setup.machine-freebsd \
 
 Provides: \
 	standard/setup.machine-freebsd-bhyve-host \
-	image-install:exec-update-before:host/install/common-bhyve-setup.txt \
-	image-install:exec-update-before:host/install/common-bhyve-network.txt \
+	image-install:exec-update-before:host/install/common-bhyve.2.setup.txt \
+	image-install:exec-update-before:host/install/common-bhyve.1.network.txt \
